@@ -1,8 +1,17 @@
 package ru.chatgpt.client
 
 import android.os.Bundle
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -15,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -35,6 +46,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 data class ChatMessage(val role: String, val text: String)
 
@@ -102,6 +114,34 @@ fun ChatScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    var ttsReady by remember { mutableStateOf(false) }
+    val textToSpeech = remember(context) {
+        TextToSpeech(context) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            // Language is configured by the composition effect after initialization.
+        }
+    }
+    LaunchedEffect(ttsReady) {
+        if (ttsReady) textToSpeech.language = Locale("ru", "RU")
+    }
+    DisposableEffect(textToSpeech) {
+        onDispose {
+            textToSpeech.stop()
+            textToSpeech.shutdown()
+        }
+    }
+    val speechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val recognized = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+            if (!recognized.isNullOrBlank()) {
+                input = listOf(input.trim(), recognized.trim()).filter { it.isNotBlank() }.joinToString(" ")
+            }
+        }
+    }
 
     LaunchedEffect(messages.size) {
         prefs.edit().putString("messages", encodeMessages(messages.toList())).apply()
@@ -162,6 +202,23 @@ fun ChatScreen() {
                         )
                         IconButton(
                             onClick = {
+                                try {
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Говорите, ВЕЛЕС слушает")
+                                    }
+                                    speechLauncher.launch(intent)
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Голосовой ввод недоступен на этом устройстве", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Default.Mic, "Голосовой ввод", tint = textMain)
+                        }
+                        IconButton(
+                            onClick = {
                                 val prompt = input.trim()
                                 if (prompt.isNotEmpty() && !busy) {
                                     input = ""
@@ -213,7 +270,25 @@ fun ChatScreen() {
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier.widthIn(max = 310.dp)
                             ) {
-                                Text(message.text, color = textMain, fontSize = 15.sp, lineHeight = 22.sp, modifier = Modifier.padding(if (user) 13.dp else 2.dp))
+                                Column(Modifier.padding(if (user) 13.dp else 2.dp)) {
+                                    Text(message.text, color = textMain, fontSize = 15.sp, lineHeight = 22.sp)
+                                    if (!user) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                            IconButton(
+                                                onClick = {
+                                                    if (ttsReady) {
+                                                        textToSpeech.speak(message.text, TextToSpeech.QUEUE_FLUSH, null, "veles-${message.hashCode()}")
+                                                    } else {
+                                                        Toast.makeText(context, "Синтез речи ещё не готов", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.VolumeUp, "Прочитать ответ", tint = muted)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -249,7 +324,7 @@ fun ChatScreen() {
                             }
                         }
                         Spacer(Modifier.height(12.dp))
-                        listOf("✧   Новый чат", "◷   История диалогов", "⚙   Настройки", "ᛉ   Славянская тема", "ⓘ   О приложении").forEachIndexed { index, label ->
+                        listOf("✧   Новый чат", "◷   История диалогов", "⚙   Настройки", "⏰   Будильник", "▦   Календарь", "ᛉ   Славянская тема", "ⓘ   О приложении").forEachIndexed { index, label ->
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     menuOpen = false
@@ -257,7 +332,21 @@ fun ChatScreen() {
                                         0 -> { archiveCurrentChat(prefs, messages.toList()); messages.clear(); messages.add(ChatMessage("assistant", "Новый чат. Чем могу помочь?")) }
                                         1 -> historyOpen = true
                                         2 -> settingsOpen = true
-                                        4 -> error = "ChatGPT ВЕЛЕС — независимый клиент для Android."
+                                        3 -> {
+                                            try {
+                                                context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_MESSAGE, "ВЕЛЕС"))
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, "На устройстве не найдено приложение будильника", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                        4 -> {
+                                            try {
+                                                context.startActivity(Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI))
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, "Не удалось открыть календарь", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                        6 -> error = "ChatGPT ВЕЛЕС — независимый клиент для Android."
                                     }
                                 }.padding(vertical = 14.dp, horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
