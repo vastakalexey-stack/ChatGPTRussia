@@ -118,10 +118,11 @@ fun ChatScreen() {
     val textToSpeech = remember(context) {
         TextToSpeech(context) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
-            if (status == TextToSpeech.SUCCESS) {
-                textToSpeech.language = Locale("ru", "RU")
-            }
+            // Language is configured by the composition effect after initialization.
         }
+    }
+    LaunchedEffect(ttsReady) {
+        if (ttsReady) textToSpeech.language = Locale("ru", "RU")
     }
     DisposableEffect(textToSpeech) {
         onDispose {
